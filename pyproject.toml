@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "healthcare-ot-verifier"
+version = "0.1.0.dev0"
+description = "Offline maintenance work-order verification for healthcare facilities OT"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]

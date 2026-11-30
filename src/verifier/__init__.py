@@ -1,0 +1,1 @@
+"""Healthcare facilities maintenance verifier."""

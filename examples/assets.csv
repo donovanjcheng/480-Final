@@ -1,0 +1,4 @@
+asset_id,profile,server_ip,server_port,unit_id,offset,setting,units
+AHU-A,hvac,127.0.0.1,15020,1,1,report_interval_s,s
+AHU-B,hvac,127.0.0.1,15021,1,1,report_interval_s,s
+AHU-C,hvac,127.0.0.1,15022,1,1,report_interval_s,s
