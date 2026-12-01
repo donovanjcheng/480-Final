@@ -1,0 +1,6 @@
+**
+!testbed/
+!testbed/*.py
+!testbed/requirements.txt
+!examples/
+!examples/assets.csv

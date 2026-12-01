@@ -1,0 +1,41 @@
+x-controller: &controller
+  image: healthcare-ot-testbed:local
+  pull_policy: never
+  user: "65534:65534"
+  cap_drop: [ALL]
+  read_only: true
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,socket; socket.create_connection(('127.0.0.1', int(os.environ['PORT'])), 1).close()"]
+    interval: 5s
+    timeout: 2s
+    retries: 5
+
+services:
+  ahu-a:
+    <<: *controller
+    build:
+      context: .
+      dockerfile: testbed/Dockerfile
+    network_mode: none
+    environment: {PORT: "15020"}
+    command: ["python", "testbed/controller.py", "AHU-A"]
+  ahu-b:
+    <<: *controller
+    network_mode: service:ahu-a
+    environment: {PORT: "15021"}
+    command: ["python", "testbed/controller.py", "AHU-B"]
+  ahu-c:
+    <<: *controller
+    network_mode: service:ahu-a
+    environment: {PORT: "15022"}
+    command: ["python", "testbed/controller.py", "AHU-C"]
+  session:
+    profiles: [capture]
+    image: healthcare-ot-testbed:local
+    pull_policy: never
+    network_mode: service:ahu-a
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    read_only: true
+    tmpfs: [/tmp]
+    command: ["python", "testbed/session.py"]
