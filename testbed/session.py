@@ -27,12 +27,14 @@ def capture(path):
     args = ["tcpdump", "-i", "lo", "-p", "-Z", "root", "-s", "0", "-U",
             "--immediate-mode", "-w", str(path), "tcp portrange 15020-15022"]
     with subprocess.Popen(args, stderr=subprocess.PIPE, text=True) as process:
+        startup = []
+        for line in process.stderr:
+            startup.append(line)
+            if "listening on lo" in line:
+                break
+        else:
+            raise RuntimeError("tcpdump failed to start: " + "".join(startup))
         try:
-            for line in process.stderr:
-                if "listening on lo" in line:
-                    break
-            else:
-                raise RuntimeError("tcpdump failed to start; check NET_RAW")
             yield
         finally:
             if process.poll() is None:

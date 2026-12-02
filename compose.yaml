@@ -35,7 +35,8 @@ services:
     pull_policy: never
     network_mode: service:ahu-a
     cap_drop: [ALL]
-    cap_add: [NET_RAW]
+    # Debian tcpdump calls setgroups/setgid/setuid even with -Z root.
+    cap_add: [NET_RAW, SETGID, SETUID]
     read_only: true
     tmpfs: [/tmp]
     command: ["python", "testbed/session.py"]
