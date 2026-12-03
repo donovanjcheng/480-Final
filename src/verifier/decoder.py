@@ -195,14 +195,23 @@ def correlate(traffic, assets, diagnostics):
     return writes
 
 
-def decode(pcap, asset_map, output):
+def analyze(pcap, asset_map, window=None):
     assets = load_assets(asset_map)
     diagnostics = Counter()
     traffic = messages(pcap, {point[:2] for point in assets}, diagnostics)
+    if window:
+        from decimal import Decimal
+
+        start, end = window
+        traffic = (msg for msg in traffic if start <= Decimal(msg.time) < end)
     writes = correlate(traffic, assets, diagnostics)
-    writer = csv.DictWriter(output, fieldnames=[field.name for field in fields(Write)])
-    writer.writeheader()
-    writer.writerows(vars(write) for write in writes)
     for reason, count in diagnostics.items():
         if count:
             print(f"{reason}: {count}", file=sys.stderr)
+    return writes
+
+
+def write_csv(writes, output):
+    writer = csv.DictWriter(output, fieldnames=[field.name for field in fields(Write)])
+    writer.writeheader()
+    writer.writerows(vars(write) for write in writes)
