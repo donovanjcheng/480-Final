@@ -23,9 +23,9 @@ def utc_now():
 
 
 @contextmanager
-def capture(path):
+def capture(path, port_range="15020-15022"):
     args = ["tcpdump", "-i", "lo", "-p", "-Z", "root", "-s", "0", "-U",
-            "--immediate-mode", "-w", str(path), "tcp portrange 15020-15022"]
+            "--immediate-mode", "-w", str(path), f"tcp portrange {port_range}"]
     with subprocess.Popen(args, stderr=subprocess.PIPE, text=True) as process:
         startup = []
         for line in process.stderr:

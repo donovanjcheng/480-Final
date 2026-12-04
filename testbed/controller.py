@@ -20,15 +20,19 @@ def endpoints():
     return assets
 
 
+def serve(port, offset=1):
+    # Offset 2 is a simulated read-only point for normal exception handling.
+    registers = [SimData(offset - 1, values=[47, 60], datatype=DataType.REGISTERS),
+                 SimData(offset + 1, values=[60], datatype=DataType.REGISTERS, readonly=True)]
+    StartTcpServer(SimDevice(id=1, simdata=registers), address=("127.0.0.1", port))
+
+
 def main():
     assets = endpoints()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("asset", choices=assets)
     row = assets[parser.parse_args().asset]
-    # The sentinel makes selecting the wrong word of a block read visible.
-    registers = SimData(0, values=[47, 60], datatype=DataType.REGISTERS)
-    device = SimDevice(id=1, simdata=registers)
-    StartTcpServer(device, address=(row["server_ip"], int(row["server_port"])))
+    serve(int(row["server_port"]))
 
 
 if __name__ == "__main__":
