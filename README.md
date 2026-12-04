@@ -2,7 +2,7 @@
 
 CS 480 Track B project: compare a maintenance work order with passive Modbus/TCP evidence and report, per controller, what was requested, acknowledged, and observed on readback.
 
-**Status:** the three-controller testbed and WO-17 capture session are implemented. The offline verifier is still a scaffold.
+**Status:** the three-controller testbed, WO-17 capture session, offline decoder, and single-work-order closeout report are implemented. Held-out evaluation is pending.
 
 ## Generate a three-controller capture
 
@@ -41,4 +41,19 @@ python3 -m venv .venv
 .venv/bin/python -m verifier --help
 ```
 
-The package lives in `src/verifier/`. The planned analyzer uses TShark to read captures offline; a simulator is only needed to generate test data. See the execution plan for those prerequisites.
+The package lives in `src/verifier/`. The analyzer uses TShark to read captures offline; a simulator is only needed to generate test data. See the execution plan for those prerequisites.
+
+## Analyze a recorded session
+
+With TShark on `PATH` and `run` set to the bundle directory printed by `testbed/record.sh`:
+
+```sh
+.venv/bin/python -m verifier --pcap "$run/traffic.pcap" --assets "$run/assets.csv" \
+  --order "$run/order.csv" --out "reports/$(basename "$run")/closeout"
+```
+
+Use a new output directory. `assets.csv` in that directory lists intended assets (even with no observed write) and unlisted assets with observed writes. Its `write_frames` link to `writes.csv`, which separates each request from its response and its later readback. Multiple attempts require manual review. The order window is `[start,end)`; transactions crossing its boundaries may have insufficient evidence.
+
+For the capture-wide timeline alone, omit `--order` and `--out` to print CSV. Input is IPv4 Modbus/TCP; map one holding register per asset. Read values come from function 03; acknowledged writes require a matching function 06 echo. Neither mode reads the scenario log.
+
+Run `.venv/bin/python -m unittest discover -s tests` to check the decoder against a small recorded WO-17 fixture and transaction-order edge cases.
