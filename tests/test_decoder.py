@@ -14,6 +14,31 @@ ASSETS = ROOT / "examples/assets.csv"
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_transaction_id_reuse_after_ambiguous_replies_drain(self):
+        server = ("127.0.0.1", 502)
+        traffic = []
+        for response in (False, False, True, True, False, True):
+            frame = len(traffic) + 1
+            traffic.append(Message(frame, str(frame), 0, server, "reader", response, 1, 1,
+                                   6, bytes.fromhex("00010020")))
+        diagnostics = Counter()
+        writes = correlate(traffic, {(*server, 1, 1): "A"}, diagnostics)
+        self.assertEqual([w.response_frame for w in writes], [None, None, 6])
+        self.assertEqual(diagnostics["ambiguous responses discarded"], 2)
+
+    def test_orphan_write_echo_breaks_readback_attribution(self):
+        server = ("127.0.0.1", 502)
+        traffic = []
+        for stream, response, function, data in (
+                (0, False, 6, "00010020"), (0, True, 6, "00010020"),
+                (1, True, 6, "00010020"), (2, False, 3, "00010001"),
+                (2, True, 3, "020020")):
+            frame = len(traffic) + 1
+            traffic.append(Message(frame, str(frame), stream, server, "client", response,
+                                   1, 1, function, bytes.fromhex(data)))
+        write, = correlate(traffic, {(*server, 1, 1): "A"}, Counter())
+        self.assertIsNone(write.after)
+
     def test_recorded_session(self):
         writes = analyze(PCAP, ASSETS)
         self.assertEqual(

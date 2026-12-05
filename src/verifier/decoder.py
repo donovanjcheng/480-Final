@@ -102,7 +102,7 @@ class Write:
 
 def correlate(traffic, assets, diagnostics):
     pending = {}
-    ambiguous = set()
+    ambiguous = Counter()
     prior = {}
     awaiting = {}
     last_write = {}
@@ -138,16 +138,32 @@ def correlate(traffic, assets, diagnostics):
                 last_write[point] = seq
                 writes.append(write)
             if key in pending or key in ambiguous:
-                pending.pop(key, None)
-                ambiguous.add(key)
+                if key in pending:
+                    del pending[key]
+                    ambiguous[key] = 1
+                ambiguous[key] += 1
                 diagnostics["overlapping transaction ID"] += 1
                 continue
             pending[key] = (msg, seq, offset, argument, write)
             continue
 
+        if key in ambiguous:
+            ambiguous[key] -= 1
+            if not ambiguous[key]:
+                del ambiguous[key]
+            diagnostics["ambiguous responses discarded"] += 1
+            continue
         request = pending.pop(key, None)
         if not request:
             diagnostics["unpaired responses"] += 1
+            if msg.function == 6 and len(msg.data) == 4:
+                point = (*base, int.from_bytes(msg.data[:2], "big"))
+                if point in assets:
+                    # An echo alone is not a captured request, but we cannot
+                    # attribute a later read across this unexplained write.
+                    prior.pop(point, None)
+                    awaiting.pop(point, None)
+                    last_write[point] = seq
             continue
         query, started, offset, argument, write = request
         if function != query.function:
@@ -191,7 +207,7 @@ def correlate(traffic, assets, diagnostics):
                 write.finding = "same value observed"
             else:
                 write.finding = "change corroborated"
-    diagnostics["unanswered requests"] += len(pending)
+    diagnostics["unanswered requests"] += len(pending) + sum(ambiguous.values())
     return writes
 
 
