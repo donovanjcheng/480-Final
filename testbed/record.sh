@@ -21,5 +21,11 @@ trap cleanup EXIT
 "${compose[@]}" run --rm --no-deps -T session python "testbed/$program.py" > "$run/session.tar"
 tar -xf "$run/session.tar" -C "$run"
 rm "$run/session.tar"
-find "$run" -name SHA256SUMS -execdir sha256sum -c SHA256SUMS \; >&2
+if [[ "$program" == evaluation ]]; then
+    for job in "$run"/*/; do
+        (cd "$job" && sha256sum -c SHA256SUMS) >&2
+    done
+else
+    (cd "$run" && sha256sum -c SHA256SUMS) >&2
+fi
 printf '%s\n' "$run"

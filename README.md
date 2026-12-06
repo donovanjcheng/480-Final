@@ -2,7 +2,7 @@
 
 CS 480 Track B project: compare a maintenance work order with passive Modbus/TCP evidence and report, per controller, what was requested, acknowledged, and observed on readback.
 
-**Status:** the three-controller testbed, WO-17 capture session, offline decoder, and single-work-order closeout report are implemented. Held-out evaluation is pending.
+**Result:** on 15 held-out simulated maintenance sessions the verifier correctly classified 33/33 asset outcomes, versus 25/33 for the acknowledgment-only baseline. See the [results and limitations](docs/RESULTS.md) or replay the shipped captures below.
 
 ## Generate a three-controller capture
 
@@ -57,3 +57,16 @@ Use a new output directory. `assets.csv` in that directory lists intended assets
 For the capture-wide timeline alone, omit `--order` and `--out` to print CSV. Input is IPv4 Modbus/TCP; map one holding register per asset. Read values come from function 03; acknowledged writes require a matching function 06 echo. Neither mode reads the scenario log.
 
 Run `.venv/bin/python -m unittest discover -s tests` to check the decoder against a small recorded WO-17 fixture and transaction-order edge cases.
+
+## Replay the evaluation without Docker
+
+After developer setup, from the repository root:
+
+```sh
+replay=$(mktemp -d)
+tar -xzf evaluation/held-out.tar.gz -C "$replay"
+.venv/bin/python evaluation/score.py "$replay" "$replay/report"
+cmp "$replay/report/scores.json" evaluation/first-pass.json
+```
+
+The archive contains the self-generated PCAPs, order and register maps, and separate evaluator keys. Reports include frame citations. For a quick demo compare `$replay/report/partial-3/assets.csv` against its `writes.csv`: the two listed endpoints both acknowledge the target, but only A has readback. To record fresh data instead, use `run=$(testbed/record.sh evaluation)` and pass `"$run"` to `evaluation/score.py`. Score the external nominal trace separately as described in the results.
