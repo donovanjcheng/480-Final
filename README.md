@@ -4,6 +4,20 @@ CS 480 Track B project: compare a maintenance work order with passive Modbus/TCP
 
 **Result:** on 15 held-out simulated maintenance sessions the verifier correctly classified 33/33 asset outcomes, versus 25/33 for the acknowledgment-only baseline. See the [results and limitations](docs/RESULTS.md) or replay the shipped captures below.
 
+## Run or package the release
+
+To run the **offline demo from the release ZIP**, use a Linux machine with Python 3.10+, venv support, Make, Bash, tar, sha256sum and TShark. From the extracted project directory:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --no-index --no-deps wheels/*.whl
+make demo
+```
+
+This prints both closeout decisions and the location of the evidence PCAP. No Docker or internet connection is needed. The source checkout does not contain `wheels/`; use the developer setup below instead.
+
+To package a committed version, run `make release` from a clean checkout after developer setup. The build requires `git`, `zip`, `unzip`, and access to the Python build backend. It produces a commit-identified ZIP and SHA-256 file under `dist/` **after** installing the bundled wheel offline and replaying the demo, tests, and evaluation in a fresh extraction. Check delivery integrity with `sha256sum -c *.zip.sha256` in the delivery directory.
+
 ## Generate a three-controller capture
 
 From the repository root, with Bash, Docker Engine, and Docker Compose available:
