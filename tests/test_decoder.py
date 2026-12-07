@@ -4,7 +4,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from verifier.decoder import Message, analyze, correlate
+from verifier.decoder import Message, analyze, correlate, load_assets
 from verifier.order import closeout
 
 
@@ -14,6 +14,16 @@ ASSETS = ROOT / "examples/assets.csv"
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_invalid_asset_rows_fail_before_decoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "assets.csv"
+            header = "asset_id,server_ip,server_port,unit_id,offset\n"
+            for row in ("A,localhost,502,1,1", "A,127.0.0.1,502,1,-1",
+                        "A,127.0.0.1,502,1", "A,127.0.0.1,502,1,1,unexpected"):
+                with self.subTest(row=row), self.assertRaises(ValueError):
+                    path.write_text(header + row)
+                    load_assets(path)
+
     def test_transaction_id_reuse_after_ambiguous_replies_drain(self):
         server = ("127.0.0.1", 502)
         traffic = []

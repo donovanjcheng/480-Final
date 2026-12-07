@@ -6,7 +6,10 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, fields
+from ipaddress import IPv4Address
 from pathlib import Path
+
+from .inputs import records
 
 
 Point = tuple[str, int, int, int]  # server IP, TCP port, unit, protocol offset
@@ -14,12 +17,15 @@ Point = tuple[str, int, int, int]  # server IP, TCP port, unit, protocol offset
 
 def load_assets(path: Path) -> dict[Point, str]:
     assets = {}
-    with path.open(newline="") as source:
-        for row in csv.DictReader(source):
-            point = (row["server_ip"], int(row["server_port"]), int(row["unit_id"]), int(row["offset"]))
-            if point in assets:
-                raise ValueError(f"ambiguous asset mapping for {point}")
-            assets[point] = row["asset_id"]
+    for row in records(path, ("asset_id", "server_ip", "server_port", "unit_id", "offset")):
+        point = (str(IPv4Address(row["server_ip"])), int(row["server_port"]),
+                 int(row["unit_id"]), int(row["offset"]))
+        _, port, unit, offset = point
+        if not (1 <= port <= 65535 and 0 <= unit <= 255 and 0 <= offset <= 65535):
+            raise ValueError(f"{path}: invalid port, unit or offset for {row['asset_id']}")
+        if point in assets:
+            raise ValueError(f"ambiguous asset mapping for {point}")
+        assets[point] = row["asset_id"]
     if not assets:
         raise ValueError("empty asset map")
     return assets

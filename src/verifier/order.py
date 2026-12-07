@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from .decoder import analyze, write_csv
+from .inputs import records
 
 
 def epoch(text):
@@ -19,15 +20,14 @@ def epoch(text):
 
 
 def closeout(pcap, asset_path, order_path, destination):
-    with asset_path.open(newline="") as stream:
-        settings = {}
-        for row in csv.DictReader(stream):
-            asset = row["asset_id"]
-            if asset in settings:
-                raise ValueError(f"multiple monitored points for {asset}")
-            settings[asset] = row["setting"]
-    with order_path.open(newline="") as stream:
-        rows = list(csv.DictReader(stream))
+    settings = {}
+    for row in records(asset_path, ("asset_id", "setting")):
+        asset = row["asset_id"]
+        if asset in settings:
+            raise ValueError(f"multiple monitored points for {asset}")
+        settings[asset] = row["setting"]
+    rows = list(records(order_path, ("order_id", "start_utc", "end_utc", "asset_id",
+                                     "setting", "expected_before", "target")))
     windows = {(r["order_id"], epoch(r["start_utc"]), epoch(r["end_utc"])) for r in rows}
     if len(windows) != 1:
         raise ValueError("expected one work order with a common time window")

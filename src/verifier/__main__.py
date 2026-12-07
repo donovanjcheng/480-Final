@@ -1,4 +1,5 @@
 import argparse
+import csv
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -31,7 +32,7 @@ def main() -> None:
             parser.error("use --order and --out together")
         else:
             write_csv(analyze(args.pcap, args.assets), sys.stdout)
-    except (KeyError, OSError, ValueError) as error:
+    except (csv.Error, KeyError, OSError, ValueError) as error:
         parser.exit(1, f"verifier: {error}\n")
 
 
