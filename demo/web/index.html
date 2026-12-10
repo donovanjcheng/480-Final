@@ -8,12 +8,7 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header><div class="brand">ME <span>MAINTENANCE EVIDENCE</span></div><span class="badge">OFFLINE FORENSICS</span></header>
   <main>
-    <div class="intro"><p class="eyebrow">HEALTHCARE FACILITIES · WORK-ORDER VERIFICATION</p>
-      <h1>A receipt is not a readback.</h1>
-      <p>Trace each maintenance decision from the work order to the captured packets.</p>
-    </div>
     <div class="workspace">
       <aside>
         <h2>Evidence workspace</h2>
@@ -21,13 +16,10 @@
         <select id="source"></select>
         <button id="preview" class="secondary">Load inputs / reset view</button>
         <button id="analyze">Analyze capture</button>
-        <p class="hint">Runs the real verifier against the capture, map, and order. Evaluator answer keys are never loaded.</p>
         <hr>
         <label for="history">Completed runs</label>
         <select id="history"><option value="">Select a run</option></select>
         <button id="refresh" class="secondary">Refresh sources &amp; runs</button>
-        <p class="hint">After running analysis in a terminal, refresh and select its run ID.</p>
-        <div class="legend"><b>Evidence, not assumptions</b><p>Unresolved means more observation is needed—not that a change failed.</p></div>
       </aside>
       <div class="content">
         <p id="status" role="status" aria-live="polite">Loading available evidence…</p>
@@ -40,12 +32,11 @@
         </section>
         <section id="packet-section" hidden>
           <div class="section-head"><h2>03 / Packet evidence</h2><button id="copy-filter" class="secondary">Copy filter</button></div>
-          <p id="packet-label" class="hint"></p><pre id="packet" tabindex="0"></pre>
+          <div id="packet-label" class="hint"></div><pre id="packet" tabindex="0"></pre>
         </section>
         <section id="artifacts" hidden><h2>Original artifacts</h2><div id="downloads"></div><details><summary>Decoder diagnostics</summary><pre id="diagnostics"></pre></details></section>
       </div>
     </div>
   </main>
-  <footer>Recorded traffic · Offline analysis · Controller-reported values do not establish authorization, physical effects, or persistence.</footer>
 </body>
 </html>
