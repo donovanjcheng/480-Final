@@ -40,3 +40,24 @@ services:
     read_only: true
     tmpfs: [/tmp]
     command: ["python", "testbed/session.py"]
+  dashboard:
+    profiles: [dashboard]
+    build:
+      context: .
+      dockerfile: demo/Dockerfile
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8765}:8765"
+    volumes:
+      - dashboard-data:/data
+      - ./runs:/incoming:ro
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  dashboard-data:

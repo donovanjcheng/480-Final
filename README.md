@@ -4,6 +4,15 @@ CS 480 Track B project: compare a maintenance work order with passive Modbus/TCP
 
 **Result:** on 15 held-out simulated maintenance sessions the verifier correctly classified 33/33 asset outcomes, versus 25/33 for the acknowledgment-only baseline. See the [results and limitations](docs/RESULTS.md) or replay the shipped captures below.
 
+## Interactive evidence dashboard
+
+Run `mkdir -p runs` then `docker compose up -d --build --wait dashboard` from the
+repository root and open **http://localhost:8765**. Select a capture, run the real
+verifier, expand per-asset timelines, inspect cited packets, and download the
+original reports. The dashboard also imports fresh testbed bundles.
+
+Implementation: [`demo/`](demo/README.md).
+
 ## Run or package the release
 
 To run the **offline demo from the release ZIP**, use a Linux machine with Python 3.10+, venv support, Make, Bash, tar, sha256sum and TShark. From the extracted project directory:
