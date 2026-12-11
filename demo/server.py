@@ -32,6 +32,7 @@ DOWNLOADS = {
 }
 FRAMES = ("write_frame", "response_frame", "before_request", "before_frame",
           "after_request", "after_frame")
+PRESENTATION_SOURCE = "archive:partial-3"
 SCENARIOS = [f"{group}-{n}" for group in
              ("complete", "partial", "value", "scope", "ambiguous") for n in range(1, 4)] + ["transfer"]
 
@@ -42,10 +43,12 @@ def table(path):
 
 
 class Store:
-    def __init__(self, data, incoming, archive=ROOT / "evaluation/held-out.tar.gz"):
+    def __init__(self, data, incoming, archive=ROOT / "evaluation/held-out.tar.gz",
+                 all_sources=False):
         self.data = Path(data).resolve()
         self.incoming = Path(incoming).resolve()
         self.archive = Path(archive)
+        self.all_sources = all_sources
         self.data.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self._compatibility = None
@@ -79,6 +82,9 @@ class Store:
         return path
 
     def sources(self):
+        if not self.all_sources:
+            return [{"id": PRESENTATION_SOURCE, "name": "partial-3",
+                     "kind": "Presentation capture"}]
         result = [{"id": f"archive:{name}", "name": name, "kind": "Archived evaluation"}
                   for name in SCENARIOS]
         if self.incoming.exists():
@@ -94,6 +100,8 @@ class Store:
         return result
 
     def copy_inputs(self, source, destination):
+        if not self.all_sources and source != PRESENTATION_SOURCE:
+            raise ValueError("Only partial-3 is enabled for the presentation; set DEMO_ALL_SOURCES=1 for other captures")
         destination.mkdir()
         kind, _, name = source.partition(":")
         if kind == "archive" and name in SCENARIOS:
@@ -172,16 +180,22 @@ class Store:
         path = self.data / run_id
         if not (path / "report.json").is_file():
             raise ValueError("Run not found")
+        if not self.all_sources and json.loads((path / "report.json").read_text())["source"] != PRESENTATION_SOURCE:
+            raise ValueError("Run is not available in presentation mode")
         return path
 
     def report(self, run_id):
         return json.loads((self.directory(run_id) / "report.json").read_text())
 
     def runs(self):
-        return [{"id": report["id"], "source": report["source"], "analyzed_at": report["analyzed_at"]}
-                for path in sorted(self.data.glob("*/report.json"), reverse=True)
-                if not path.parent.name.startswith(".")
-                for report in [json.loads(path.read_text())]]
+        visible = [{"id": report["id"], "source": report["source"],
+                    "analyzed_at": report["analyzed_at"]}
+                   for path in self.data.glob("*/report.json")
+                   if not path.parent.name.startswith(".")
+                   for report in [json.loads(path.read_text())]
+                   if self.all_sources or report["source"] == PRESENTATION_SOURCE]
+        visible.sort(key=lambda report: report["analyzed_at"], reverse=True)
+        return visible if self.all_sources else visible[:1]
 
     def frame(self, run_id, number):
         report = self.report(run_id)
@@ -285,7 +299,8 @@ def main():
     stage.add_argument("--bundle", type=Path, required=True,
                        help="Copy four evidence inputs into a container-readable inbox")
     args = parser.parse_args()
-    store = Store(args.data, args.incoming, args.archive)
+    store = Store(args.data, args.incoming, args.archive,
+                  all_sources=os.environ.get("DEMO_ALL_SOURCES") == "1")
     try:
         if args.command == "stage":
             print(store.stage_bundle(args.bundle))

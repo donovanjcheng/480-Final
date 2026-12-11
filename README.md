@@ -9,7 +9,8 @@ CS 480 Track B project: compare a maintenance work order with passive Modbus/TCP
 Run `mkdir -p runs` then `docker compose up -d --build --wait dashboard` from the
 repository root and open **http://localhost:8765**. Select a capture, run the real
 verifier, expand per-asset timelines, inspect cited packets, and download the
-original reports. The dashboard also imports fresh testbed bundles.
+original reports. The presentation view lists only `partial-3`; opt into
+`DEMO_ALL_SOURCES=1` for other archived cases or fresh testbed bundles.
 
 Implementation: [`demo/`](demo/README.md).
 

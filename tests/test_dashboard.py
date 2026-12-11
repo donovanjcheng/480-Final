@@ -18,8 +18,32 @@ class DashboardTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        self.store = Store(root / "data", root / "incoming")
+        self.store = Store(root / "data", root / "incoming", all_sources=True)
         self.store.incoming.mkdir()
+
+    def test_presentation_only_shows_partial_three_without_deleting_other_data(self):
+        other = self.store.run("archive:scope-1")
+        main = self.store.run("archive:partial-3")
+        presentation = Store(self.store.data, self.store.incoming)
+        self.assertEqual([source["id"] for source in presentation.sources()],
+                         ["archive:partial-3"])
+        self.assertEqual([run["id"] for run in presentation.runs()], [main["id"]])
+        self.assertEqual(presentation.report(main["id"])["source"], "archive:partial-3")
+        with self.assertRaisesRegex(ValueError, "presentation"):
+            presentation.preview("archive:scope-1")
+        with self.assertRaisesRegex(ValueError, "presentation"):
+            presentation.run("archive:scope-1")
+        with self.assertRaisesRegex(ValueError, "presentation"):
+            presentation.report(other["id"])
+        bundle = self.store.incoming / "extra"
+        self.store.copy_inputs("archive:scope-1", bundle)
+        self.assertEqual([source["id"] for source in presentation.sources()],
+                         ["archive:partial-3"])
+        with self.assertRaisesRegex(ValueError, "presentation"):
+            presentation.run("bundle:extra")
+        self.assertEqual(self.store.report(other["id"])["source"], "archive:scope-1")
+        latest = self.store.run("archive:partial-3")
+        self.assertEqual([run["id"] for run in presentation.runs()], [latest["id"]])
 
     def test_real_report_frame_and_input_boundary(self):
         report = self.store.run("archive:partial-3")
