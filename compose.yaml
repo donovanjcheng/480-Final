@@ -48,7 +48,7 @@ services:
     environment:
       DEMO_ALL_SOURCES: "${DEMO_ALL_SOURCES:-0}"
     ports:
-      - "127.0.0.1:${DASHBOARD_PORT:-8765}:8765"
+      - "0.0.0.0:${DASHBOARD_PORT:-8765}:8765"
     volumes:
       - dashboard-data:/data
       - ./runs:/incoming:ro

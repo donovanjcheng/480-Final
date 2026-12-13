@@ -17,7 +17,11 @@ mkdir -p runs
 docker compose up -d --build --wait dashboard
 ```
 
-Open **http://localhost:8765**. Select **partial-3**, inspect the order, and click
+Open **http://localhost:8765** on the Docker host, or
+**http://<host-ip>:8765** from another machine on its network. Compose
+publishes port 8765 on all host IPv4 interfaces; allow only trusted clients
+through the host firewall because the UI has no login. Select **partial-3**,
+inspect the order, and click
 **Analyze capture**. Expand A and B; select **Frame 16** under A's later reading.
 
 To run the analysis from a second terminal instead:

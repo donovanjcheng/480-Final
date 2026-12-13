@@ -7,7 +7,10 @@ CS 480 Track B project: compare a maintenance work order with passive Modbus/TCP
 ## Interactive evidence dashboard
 
 Run `mkdir -p runs` then `docker compose up -d --build --wait dashboard` from the
-repository root and open **http://localhost:8765**. Select a capture, run the real
+repository root and open **http://localhost:8765** on the Docker host, or
+**http://<host-ip>:8765** from another machine on its network. The dashboard
+is published on all host IPv4 interfaces; restrict port 8765 to trusted clients
+with a firewall (the UI has no login). Select a capture, run the real
 verifier, expand per-asset timelines, inspect cited packets, and download the
 original reports. The presentation view lists only `partial-3`; opt into
 `DEMO_ALL_SOURCES=1` for other archived cases or fresh testbed bundles.
