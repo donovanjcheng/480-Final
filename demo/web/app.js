@@ -55,7 +55,7 @@ async function preview() {
   status("Loading input bundle…");
   const data = await api("/api/preview", {source: $("source").value});
   showOrder(data.order);
-  status("Inputs ready · Recorded traffic / offline analysis. No findings yet.");
+  status("Ready");
 }
 async function inspect(report, frame) {
   const token = generation;
@@ -132,11 +132,11 @@ function showReport(report) {
     const a = node("a", label); a.href = `/api/runs/${report.id}/downloads/${key}`; return a;
   }));
   $("diagnostics").textContent = report.diagnostics || "No decoder diagnostics.";
-  status("Analysis complete · Findings are copied from the verifier's original reports.");
+  status("Analysis complete");
 }
 $("preview").onclick = () => busy(preview);
 $("source").onchange = () => busy(preview);
-$("refresh").onclick = () => busy(async () => { await refresh(); status("Sources and completed runs refreshed. Select a run to display it."); });
+$("refresh").onclick = () => busy(async () => { await refresh(); status(active ? "Analysis complete" : "Ready"); });
 $("analyze").onclick = () => busy(async () => {
   clearReport(); status("Analyzing capture with the verifier…");
   const report = await api("/api/runs", {source: $("source").value});
