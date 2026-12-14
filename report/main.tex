@@ -1,0 +1,539 @@
+\documentclass[conference,10pt]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\hypersetup{pdftitle={Acknowledged Is Not Observed: Evidence-Based Closeout of Healthcare Facilities Maintenance from Passive Modbus/TCP Captures},
+  pdfauthor={Donovan Cheng}}
+
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\lstset{basicstyle=\ttfamily, columns=fullflexible, keepspaces=true,
+  breaklines=true, frame=tb, rulecolor=\color{black!40}, xleftmargin=0pt}
+
+\tikzset{
+  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]},thick,draw=black!75},
+  darr/.style={arr,dashed},
+  box/.style={draw=black!70,rounded corners=2pt,fill=black!4,align=center,inner sep=3pt},
+  file/.style={box,fill=white},
+  life/.style={draw=black!35,dashed}
+}
+
+\begin{document}
+% Keep captions, diagrams, tables and references at the course's 10 pt minimum.
+\let\small\normalsize
+\let\footnotesize\normalsize
+\let\scriptsize\normalsize
+
+\title{Acknowledged Is Not Observed:\\ Evidence-Based Closeout of Healthcare Facilities\\ Maintenance from Passive Modbus/TCP Captures}
+
+\author{\IEEEauthorblockN{Donovan Cheng}
+\IEEEauthorblockA{CS~480 Industrial Control Systems Security, Final Project (Track~B: Detection and Forensics Tooling)}}
+
+\maketitle
+
+\begin{abstract}
+The normal Modbus/TCP response to a single-register write echoes the requested address and value. That response alone cannot distinguish a change from a write that repeats the existing value. We present an offline verifier that reconciles a maintenance work order with a passive packet capture and an asset-to-register map. It pairs requests with responses, attributes prior and subsequent readings to individual writes, and reports which findings remain unresolved. A web dashboard lets a reviewer trace each finding to the original packets without contacting the controllers. We recorded 15 held-out maintenance sessions on an isolated three-controller testbed with expected outcomes specified in advance. The verifier classified 33 of 33 asset outcomes correctly, compared with 25 of 33 for an acknowledgment-only baseline. Among ten writes without sufficient evidence of a change, the verifier made no false change claims and the baseline made nine. Only 25 assets had both a prior reading and a readback for the same write. The results measure agreement with evidence labels in simulated jobs, not physical effects or accuracy in deployed hospitals.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Modbus/TCP, industrial control systems, network forensics, healthcare facilities, building automation, maintenance verification, packet analysis
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+
+Hospitals depend on facilities operational technology (OT) such as air-handling units, pressurization controls and sterile-processing support equipment. Ventilation performance in healthcare settings is directly tied to infection control~\cite{cdc-air}. Configuration changes on these systems are routine and are typically performed during scheduled maintenance windows under a work order. Before an operator closes the ticket, someone has to answer two questions: \emph{Did the requested settings change on the listed equipment?} and \emph{Did anything change that was not on the ticket?}
+
+The easiest evidence to obtain is the controller's reply. In Modbus, the normal response to function code~06 (Write Single Register) is an echo of the request's address and value~\cite{modbus-app}. A tool or person that reads ``echo received'' as ``value changed'' is using a receipt as proof of outcome. A later read of the same register (function code~03) is stronger evidence, because it reports the value the controller actually holds at that time. Even then, the read only establishes what the controller reported. It does not establish that an actuator moved, that the value persisted, or that the change was authorized.
+
+This paper describes a forensic verifier that makes this distinction explicit and auditable. Given three files, a work order, an asset map and a packet capture (PCAP), it produces a per-controller closeout report. Every affirmative finding points to specific frames. We make the following contributions:
+
+\begin{enumerate}
+  \item An \textbf{evidence model} for maintenance closeout that separates intent (the order), request and acknowledgment (the write and its echo) and observation (an attributable readback). Scope (listed or unlisted) is reported independently of evidence strength.
+  \item A \textbf{conservative correlation algorithm} for passive Modbus/TCP. It avoids common attribution errors: stale or in-flight reads, transaction-ID collisions, reads of the wrong word in a block, and evidence crossing an unexplained write.
+  \item An \textbf{isolated, reproducible testbed} that records maintenance sessions with evaluator-only ground truth physically separated from the analyzer's inputs.
+  \item A \textbf{held-out evaluation} against an acknowledgment-only baseline, plus a transfer check on a second equipment profile and a coverage check on a public dataset.
+\end{enumerate}
+
+The rest of the paper is organized as follows. Section~\ref{sec:background} reviews Modbus semantics and related work. Section~\ref{sec:problem} defines the problem and its trust boundaries. Sections~\ref{sec:design} and~\ref{sec:impl} present the design and implementation. Section~\ref{sec:method} describes the testbed and evaluation method. Section~\ref{sec:results} reports results. Section~\ref{sec:discussion} discusses limitations, and Section~\ref{sec:conclusion} concludes.
+
+% =====================================================================
+\section{Background and Related Work}\label{sec:background}
+
+\subsection{Modbus/TCP semantics relevant to closeout}
+
+Modbus/TCP carries a protocol data unit inside an MBAP header containing a transaction identifier, a protocol identifier (always zero), a length and a unit identifier~\cite{modbus-tcp}. A client matches a response to its request by transaction identifier within a TCP connection. Holding registers are 16-bit words addressed by a zero-based protocol offset. Display conventions such as ``40002'' are not part of the protocol.
+
+Three behaviors from the specification~\cite{modbus-app} underpin this work:
+\begin{itemize}
+  \item \textbf{Function 03 (Read Holding Registers)} returns a byte count followed by register values. The response does \emph{not} repeat the starting address, so a passive observer must recover it from the matching request.
+  \item \textbf{Function 06 (Write Single Register)}: a normal response echoes the request's address and value. The echo confirms receipt and acceptance, not the resulting state.
+  \item \textbf{Exceptions} set the high bit of the function code and return an exception code. For example, code~2 is \emph{illegal data address}.
+\end{itemize}
+
+Modbus has no authentication or integrity protection. Any client that can reach a server can issue reads and writes~\cite{huitsing2008,nist80082}. For a forensic reviewer, this means the network shows \emph{that} requests occurred and what controllers reported, but not \emph{who} authorized them.
+
+\subsection{Related work}
+
+\textbf{Modbus intrusion detection.} Considerable work models normal Modbus traffic to detect anomalies. Cheung et al.\ use protocol-level and communication-pattern models of SCADA traffic~\cite{cheung2007}. Fovino et al.\ track the state of field devices to recognize critical states reached through individually legitimate commands~\cite{fovino2010}. Goldenberg and Wool model the periodic structure of Modbus/TCP traffic as deterministic finite automata~\cite{goldenberg2013}. Huitsing et al.\ catalog attacks on Modbus serial and TCP variants~\cite{huitsing2008}. These systems ask whether traffic is \emph{anomalous}. Our question is narrower and different: whether captured traffic \emph{supports a specific intended change}, and whether it shows changes outside that intent. We assume that the writes may be entirely legitimate.
+
+\textbf{Inferring controller state from outside.} The assigned course reading on PLC control-logic attacks~\cite{plc-design} considers what an external party can infer about, and do to, a controller given its design features. We use one such feature, the write echo, from the defender's side. Because the echo is designed to mirror the request, it carries no independent information about stored state. This motivates requiring an independent read.
+
+\textbf{Datasets.} Public ICS traffic datasets support intrusion-detection research~\cite{morris2014,frazao2018,icspcaps}. They generally label attack and normal traffic rather than maintenance intent, so they cannot score a closeout verdict. We use one nominal capture from the ICS\_PCAPS release~\cite{icspcaps} only to check decoder coverage on independent traffic (Section~\ref{sec:external}).
+
+\textbf{Guidance.} NIST SP~800-82 recommends change management and monitoring for OT~\cite{nist80082}. Our tool is a narrow instance of that guidance: post-hoc, evidence-backed verification that a change matched its order.
+
+% =====================================================================
+\section{Problem Statement}\label{sec:problem}
+
+\subsection{Motivating scenario}
+
+Three simulated air-handling units (AHU-A, AHU-B, AHU-C) each store a telemetry reporting interval in one holding register, initially 60\,s. Work order WO-17 asks for A and B to be changed to 30\,s. C is reachable from the same maintenance workstation but is not listed. A separate monitoring workstation polls the controllers. During the job, all three controllers acknowledge a write of 30. Table~\ref{tab:wo17} shows the evidence and the finding an operator needs.
+
+\begin{table}[t]
+\centering
+\caption{WO-17: Same acknowledgments, different decisions}
+\label{tab:wo17}
+\begin{tabularx}{\columnwidth}{@{}l l Y@{}}
+\toprule
+Unit & Scope & Capture evidence $\rightarrow$ finding \\
+\midrule
+A & listed & read 60; write 30 echoed; read 30 $\rightarrow$ \emph{change corroborated} \\
+B & listed & read 60; write 30 echoed; no later read $\rightarrow$ \emph{acknowledged, unresolved} \\
+C & unlisted & read 60; write 30 echoed; read 30 $\rightarrow$ \emph{corroborated, reconcile scope} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A and C have identical evidence but different scope. A and B have identical scope but different evidence. An acknowledgment-only reading closes A and B and either ignores C or treats it the same way. Two principles follow. First, a missing readback for B is not evidence that the change failed. The finding must be \emph{unresolved}, not \emph{failed}. Second, an unlisted change on C is a reconciliation task, not an accusation: a stale order or an incorrect inventory could explain it equally well.
+
+\subsection{Inputs, outputs and trust boundary}
+
+The verifier receives exactly three inputs:
+\begin{itemize}
+  \item \textbf{Asset map} (\code{assets.csv}): one row per monitored point, keyed by server IPv4 address, TCP port, unit identifier and zero-based offset, with a stable asset ID and setting name.
+  \item \textbf{Work order} (\code{order.csv}): one row per intended asset, with order ID, a common half-open UTC window $[\mathit{start},\mathit{end})$, setting, expected prior value and target.
+  \item \textbf{Capture} (\code{traffic.pcap}): passive traffic from the maintenance window.
+\end{itemize}
+It produces two CSV reports. \code{assets.csv} has one verdict per listed asset plus every unlisted mapped asset with an observed write. \code{writes.csv} has one row per write attempt with request, response, before and after frames.
+
+The verifier never contacts equipment. A fresh poll would answer ``what does B report \emph{now}?'', not ``what was observed \emph{during the job}?''. Simulator logs and final register values (Section~\ref{sec:testbed}) are kept on the evaluator's side of the boundary and are never passed to the analyzer.
+
+\subsection{Scope}
+
+The design handles one order per capture, one 16-bit holding register per asset, unencrypted IPv4 Modbus/TCP, and function codes 03 and 06 with their exceptions. Multi-register writes (function codes 16, 22, 23) are recognized only as \emph{fences} that invalidate pending attribution (Section~\ref{sec:correlate}). The register's meaning is simulated. We make no claim that hospitals use this offset, protocol or workflow.
+
+% =====================================================================
+\section{Design}\label{sec:design}
+
+\subsection{Evidence model}
+
+For each write $w$ to a point $p$ we seek an \emph{evidence chain}: a \emph{before} read, the write request, its acknowledgment, and an \emph{after} read (Fig.~\ref{fig:chain}). We define:
+\begin{itemize}
+  \item \textbf{Before}: the last read of $p$ \emph{completed} before the write request, with no intervening write to $p$.
+  \item \textbf{Acknowledgment}: a normal function~06 response paired with the request whose echoed address and value equal the request. Otherwise the response is an exception, an \emph{invalid echo}, or \emph{not observed}.
+  \item \textbf{After}: a read of $p$ \emph{requested} after the acknowledgment arrived and completed within the order window, with no intervening write to $p$.
+\end{itemize}
+The \emph{after} read may come from any client, so the design does not require the reader to differ from the writer. Because the request must follow the acknowledgment, a read already in flight when the write is acknowledged cannot be credited.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=0.62cm,font=\small]
+\node[box,minimum width=1.6cm] (p) at (0,0) {Poller};
+\node[box,minimum width=1.6cm] (c) at (3.3,0) {AHU-A};
+\node[box,minimum width=1.6cm] (w) at (6.6,0) {Writer};
+\foreach \x in {0,3.3,6.6} \draw[life] (\x,-0.5) -- (\x,-7.6);
+\draw[arr] (0,-1.2) -- (3.3,-1.2) node[midway,above,font=\footnotesize]{FC03 read (7)};
+\draw[darr] (3.3,-2.1) -- (0,-2.1) node[midway,above,font=\footnotesize]{60 \;(9)};
+\draw[arr] (6.6,-3.2) -- (3.3,-3.2) node[midway,above,font=\footnotesize]{FC06 write 33 (11)};
+\draw[darr] (3.3,-4.1) -- (6.6,-4.1) node[midway,above,font=\footnotesize]{echo 33 (13)};
+\draw[arr] (0,-5.4) -- (3.3,-5.4) node[midway,above,font=\footnotesize]{FC03 read (15)};
+\draw[darr] (3.3,-6.3) -- (0,-6.3) node[midway,above,font=\footnotesize]{33 \;(16)};
+\node[font=\footnotesize,anchor=west,align=left] at (3.45,-1.65) {\emph{before}};
+\node[font=\footnotesize,anchor=east,align=right] at (3.15,-4.1) {\emph{ack}};
+\node[font=\footnotesize,anchor=west,align=left] at (3.45,-5.85) {\emph{after}};
+\node[font=\footnotesize,align=center,fill=white] at (3.3,-7.25) {Read requested after acknowledgment};
+\end{tikzpicture}
+\caption{Evidence chain for AHU-A in held-out job \code{partial-3}, with capture frame numbers in parentheses. AHU-B's chain in the same capture stops after its echo (frame 35).}
+\label{fig:chain}
+\end{figure}
+
+Once an \emph{after} value $a$ is attributed to a write of value $r$ with prior $b$, the decoder assigns a \emph{mechanical} finding (Table~\ref{tab:classify}). Only one outcome is affirmative: \emph{change corroborated}, which requires a known prior that differs from a readback equal to the request. With no qualifying readback, the default finding is \emph{unresolved}.
+
+\begin{table}[t]
+\centering
+\caption{Decoder finding for a write with an attributed readback}
+\label{tab:classify}
+\begin{tabularx}{\columnwidth}{@{}l Y@{}}
+\toprule
+Condition & Finding \\
+\midrule
+$a \neq r$ & readback differs \\
+$a = r$, prior unknown & requested value observed; prior unknown \\
+$a = r = b$ & same value observed \\
+$a = r \neq b$ & \textbf{change corroborated} \\
+no attributable $a$ & unresolved (default) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Decoding}\label{sec:decode}
+
+The verifier asks TShark~\cite{tshark} for raw Modbus/TCP application data units (ADUs) rather than display text. Three choices matter:
+\begin{enumerate}
+  \item \textbf{Complete ADUs.} With Modbus desegmentation enabled, each occurrence of the \code{@mbtcp} field is one dissector-delimited ADU. This holds even when TCP reassembled it or a frame carries several ADUs. The verifier re-validates the MBAP header itself: protocol identifier zero, and a length field consistent with the payload.
+  \item \textbf{Ports from the map.} Decode-as rules are generated for every mapped port, so non-standard ports decode. TCP retransmissions are excluded so that one transaction is not counted twice.
+  \item \textbf{Direction from the map.} A message is a response if and only if its sender is a mapped server endpoint. Frames where both or neither endpoint is mapped are counted as diagnostics and dropped, rather than guessed.
+\end{enumerate}
+Messages are filtered to the order window using exact decimal epoch times. The window is half-open, so a transaction that straddles a boundary may become unanswered. This is conservative.
+
+\subsection{Correlation}\label{sec:correlate}
+
+A single pass over time-ordered messages maintains five pieces of state (Table~\ref{tab:state}). Each message is assigned a sequence number, and all ordering comparisons use these numbers.
+
+\begin{table}[t]
+\centering
+\caption{State maintained during correlation}
+\label{tab:state}
+\begin{tabularx}{\columnwidth}{@{}L{3.65cm} Y@{}}
+\toprule
+State & Purpose \\
+\midrule
+\code{pending[stream,}\newline\hspace*{1em}\code{tid,unit]} & Outstanding requests; pairing never crosses TCP connections. \\
+\code{ambiguous} & Counter for colliding transaction IDs whose replies are discarded. \\
+\code{prior[point]} & Last clean read; the next write's \emph{before}. \\
+\code{awaiting[point]} & Acknowledged write awaiting readback. \\
+\code{last_write[point]} & Sequence of the latest write or fence; rejects stale reads. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Requests.} A function~06 request on a mapped point immediately creates a write record. It takes the point's \code{prior} as its \emph{before} value, clears any \code{awaiting} entry for that point, and advances \code{last_write}. The record is created before the collision check, so a write whose transaction ID collides still appears in the report, without a response. If a new request reuses a \code{(stream, tid, unit)} key that is still outstanding, the key becomes \emph{ambiguous}. The pending entry is dropped and the next replies on that key are discarded rather than assigned to either request. Pairing resumes once the expected number of ambiguous replies has drained.
+
+\textbf{Responses.} A response must match a pending request on the same connection, transaction and unit, and its function code (exception bit cleared) must match. A function~06 echo is checked against the request. If no newer write has intervened, the write moves to \code{awaiting}. A function~03 response recovers its start address from the request and checks the byte count. It then expands the block into per-register values, so a target in the second word of a two-word read is attributed to the correct offset. A mapped point's value is accepted only if its read was \emph{requested} after \code{last_write}. It then updates \code{prior} and, if the read was also requested after the awaiting acknowledgment, becomes that write's \emph{after}.
+
+\textbf{Fences.} Some traffic could change a point without producing a clean write record. Requests with function codes 16, 22 or 23 fence \emph{every} mapped point on that unit. A normal function~06 echo with no captured request fences its point. A fence clears \code{prior} and \code{awaiting} and advances \code{last_write}, so no reading is attributed across an unexplained change. As a result, one readback is never credited to two writes.
+
+\subsection{Order reconciliation}\label{sec:reconcile}
+
+The policy layer is kept separate from protocol evidence. It considers every listed asset plus every unlisted mapped asset with an observed write, and applies the gates in Fig.~\ref{fig:verdict} in order. Scope (\code{listed} or \code{unlisted}) is a separate column. A corroborated change to the wrong value is reported as \emph{requested value differs from order}, never as completion. Any asset with more than one write is sent to review. \code{writes.csv} preserves each attempt and its frame chain.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,node distance=1.5mm]
+\tikzset{g/.style={box,text width=3.3cm,minimum height=5.5mm,inner sep=2pt},
+         o/.style={box,fill=white,text width=3.75cm,minimum height=5.5mm,inner sep=2pt,align=left}}
+\node[g] (g1) {no write?};
+\node[g,below=of g1] (g2) {more than one write?};
+\node[g,below=of g2] (g3) {listed; request $\neq$ target?};
+\node[g,below=of g3] (g4) {listed; prior $\neq$ expected?};
+\node[g,below=of g4] (g5) {not acknowledged?};
+\node[g,below=of g5] (g6) {no attributable readback?};
+\node[g,below=of g6,fill=black!12] (g7) {otherwise};
+\foreach \i/\t in {1/no write observed, 2/multiple writes; review, 3/requested value differs, 4/prior differs + decoder finding, 5/exception / invalid / not observed, 6/acknowledged; no readback, 7/decoder finding (Table~\ref{tab:classify})}
+  { \node[o,right=3mm of g\i] (o\i) {\t}; \draw[arr] (g\i) -- (o\i); }
+\foreach \i/\j in {1/2,2/3,3/4,4/5,5/6,6/7} \draw[arr] (g\i) -- (g\j);
+\end{tikzpicture}
+\caption{Per-asset reconciliation gates, applied top to bottom. A ``yes'' at any gate produces the outcome on its right.}
+\label{fig:verdict}
+\end{figure}
+
+% =====================================================================
+\section{System Architecture}\label{sec:impl}
+\subsection{Offline verifier}
+
+The analysis pipeline has two entry points: an investigator can run the command-line interface directly or request an analysis through the dashboard. Both use the same Python package and external TShark executable. The input reader supplies validated CSV rows to the order and decoding modules. The decoder uses the asset map to identify monitored points and emits one record per observed write. Only the order module compares those records with the intended changes (Fig.~\ref{fig:arch}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,node distance=4mm and 3mm]
+\node[file] (a) {Map and order};
+\node[file,right=16mm of a] (p) {Saved PCAP};
+\node[box,below=of a] (v) {CSV validation};
+\node[box,below=of p] (t) {TShark};
+\node[box,below=of t] (d) {Packet correlation};
+\node[box,below=of v] (o) {Order policy};
+\node[box,below=5mm of o,xshift=2cm,text width=6.6cm] (r) {Reconcile writes with order items};
+\node[file,below=5mm of r,xshift=-1.8cm] (ra) {Asset findings};
+\node[file,below=5mm of r,xshift=1.8cm] (rw) {Write evidence};
+\draw[arr] (a) -- (v); \draw[arr] (p) -- (t);
+\draw[arr] (v) -- (o); \draw[arr] (t) -- (d);
+\draw[arr] (v) -- node[above]{map} (t);
+\draw[arr] (o) -- node[above]{window} (d);
+\draw[arr] (o) -- (r.north -| o); \draw[arr] (d) -- (r.north -| d);
+\draw[arr] (r.south -| ra) -- (ra); \draw[arr] (r.south -| rw) -- (rw);
+\end{tikzpicture}
+\caption{Verifier architecture. Protocol evidence (\code{decoder.py}) is separated from work-order policy (\code{order.py}).}
+\label{fig:arch}
+\end{figure}
+
+Input validation happens before any packet is decoded. It checks address syntax and the ranges of port, unit, offset and register value. It rejects duplicate mapped points and duplicate or unmapped order items, and it requires a single order with one common window, an end later than the start, and explicit UTC offsets on timestamps. The report is written to a temporary sibling directory and then renamed into place. An existing destination is refused, so a failed run never leaves a partial report.
+
+Two invocations are supported:
+\begin{lstlisting}[language=bash]
+python -m verifier --pcap traffic.pcap \
+  --assets assets.csv
+python -m verifier --pcap traffic.pcap \
+  --assets assets.csv --order order.csv \
+  --out reports/run01/closeout
+\end{lstlisting}
+The first prints a capture-wide timeline of writes to mapped points. The second produces the closeout report. Frame numbers are preserved exactly, so the display filter \code{frame.number == N} opens any cited packet in Wireshark. Counters for traffic the decoder could not interpret, such as unpaired responses, overlapping transaction IDs and unanswered requests, are printed to standard error.
+
+Separating \code{decoder.py} from \code{order.py} also allows the decoder to be reused without an order. The external-trace check in Section~\ref{sec:external} calls the message and correlation functions directly.
+
+\subsection{Dashboard deployment and data flow}
+
+The dashboard separates three tasks that a reviewer performs at different times: previewing the intended work, running the verifier, and inspecting the evidence behind a finding. Figure~\ref{fig:demo} shows where each task runs. A threaded Python HTTP server serves the HTML, CSS and JavaScript interface and exposes a JSON API on the same port. The browser sends a source identifier rather than a file path or a packet stream. The server resolves that identifier and performs all capture processing locally.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=5mm,block/.style={box,text width=3.25cm,minimum height=10mm}]
+\node[block] (browser) {Browser\\Order and timelines};
+\node[block,right=9mm of browser] (cli) {Terminal\\Demo runner};
+\node[block,below=8mm of browser] (api) {HTTP server\\JSON API};
+\node[block,below=8mm of cli] (store) {Run manager\\File-backed store};
+\node[block,below=of api] (src) {Archive or\\read-only inbox};
+\node[block,below=of store] (ver) {Verifier process\\TShark};
+\node[block,below=of src] (packet) {Packet inspection\\TShark};
+\node[block,below=of ver] (data) {Persistent volume\\Inputs and reports};
+\draw[arr,<->] (browser) -- node[right]{HTTP} (api);
+\draw[arr] (cli) -- (store);
+\draw[arr,<->] (api) -- (store);
+\draw[arr] (src.north east) -- (store.south west);
+\draw[arr,<->] (store) -- (ver);
+\draw[arr] (ver) -- (data);
+\draw[arr] (data) -- (packet);
+\draw[arr,<->] (api.west) -- ++(-.32,0) |- (packet.west);
+\end{tikzpicture}
+\caption{Dashboard execution paths. Browser and terminal requests share a run manager. Packet inspection reads the saved run independently of the analysis that produced the verdict.}
+\label{fig:demo}
+\end{figure}
+
+The dashboard container publishes HTTP on port 8765. It runs as a non-root user with a read-only root filesystem and no Linux capabilities. The image contains the analyzer, TShark and an archive of recorded sessions. A read-only mount at \code{/incoming} accepts additional bundles from the host, while a separate volume at \code{/data} retains completed runs across container replacement. Only files cross the boundary between the isolated controller testbed and the dashboard. A reviewer can therefore replay a job with the entire simulated fleet stopped.
+
+The server checks decoding capability by asking TShark for raw Modbus messages from a known capture. It caches this result for the health endpoint. This check distinguishes an HTTP service that merely responds from one that can extract the fields the verifier needs. It does not establish that an arbitrary imported capture contains enough evidence for closeout.
+
+\subsection{From source selection to a published report}
+
+The default catalog exposes the archived job \code{partial-3} and lists its most recent completed analysis. The full catalog also exposes the other archived jobs and eligible incoming bundles. Selecting a source clears the previous findings. A preview request returns the map and order, and the browser displays the order window, expected values and targets. Preview does not run the decoder or publish a report. This lets the investigator identify the required observations before seeing the results.
+
+An analysis request and a terminal invocation both call the run manager in \code{demo/server.py}. The manager serializes analysis requests within the server process. Each invocation creates a private staging directory on the data volume and copies only the PCAP, map, order and checksum manifest. The evaluator's answer key stays outside the run. The manager computes the capture's SHA-256 digest and requires a matching entry in the manifest. This detects a mismatch between the capture and its manifest; it does not authenticate the author of the files or verify the contents of the order.
+
+The manager launches the verifier as a separate process with a 120-second timeout. On success it reads both output tables and stores their rows alongside the input tables, capture digest, analysis time, source identifier and decoder diagnostics in \code{report.json}. A directory rename publishes the complete bundle under a timestamp and random suffix. A checksum error, timeout or failed analysis leaves no completed entry for the browser to display. A terminal run appears in the browser on refresh because both interfaces read the same directories; they do not need a shared in-memory session.
+
+\subsection{Tracing a finding to the original packet}
+
+The browser groups the write rows by asset identifier. Each attempt has four positions on the timeline: prior read, write request, write response and later read. An absent observation has no frame link. The interface derives a suggested action separately from the verifier's finding. For example, a corroborated change on an unlisted asset prompts reconciliation rather than a recommendation to close an order item.
+
+Frame numbers are local to a capture. When a reviewer selects frame~16 for AHU-A in \code{partial-3}, the request therefore carries both the run identifier and the frame number. The server checks that the selected report cites that frame, obtains the server ports from the saved map, and runs a separate TShark query against the run's copy of the PCAP. The packet panel displays the detailed decode and a reusable display filter. Frame~15 supplies the starting address for the block returned in frame~16. Together they let the reviewer check that the second word, 33, belongs to the intended register. AHU-B's echo at frame~35 has no corresponding later read to inspect.
+
+The browser discards late packet responses if the reviewer has switched reports. The same run also supplies downloads of the capture, map, order, manifest and both CSV reports. A reviewer can thus reconstruct a finding outside the dashboard even if the source catalog subsequently changes.
+
+% =====================================================================
+\section{Testbed and Evaluation Method}\label{sec:method}
+
+\subsection{Isolated testbed}\label{sec:testbed}
+
+The data generator is deliberately separate from the analyzer (Fig.~\ref{fig:testbed}). Three PyModbus~\cite{pymodbus} 3.16.2 servers run in separate containers that share one loopback-only network namespace with no published ports. They listen on ports 15020 to 15022, unit~1. Offset~0 holds a sentinel (47), which makes an off-by-one indexing error visible. Offset~1 holds the reporting interval (initially 60). Offset~2 is read-only, which lets scenarios provoke a normal exception. The controllers run as non-root with read-only root file systems and all Linux capabilities dropped. A session container joins the namespace with only the capabilities that \code{tcpdump} needs. It runs a poller (source 127.0.0.10) and a writer (source 127.0.0.66) on separate TCP connections, modelling distinct monitoring and maintenance workstations.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,node distance=2mm]
+\node[box] (a) {AHU-A\\:15020};
+\node[box,right=of a] (b) {AHU-B\\:15021};
+\node[box,right=of b] (c) {AHU-C\\:15022};
+\node[box,below=9mm of a] (p) {poller\\.10};
+\node[box,below=9mm of b] (t) {tcpdump\\lo};
+\node[box,below=9mm of c] (w) {writer\\.66};
+\begin{scope}[on background layer]
+\node[draw=black!50,dashed,rounded corners,fit=(a)(c)(p)(w),inner sep=5pt,
+  label={[font=\footnotesize]above:isolated namespace, no published ports}] (ns) {};
+\end{scope}
+\draw[arr] (p) -- (a); \draw[arr] (w) -- (c); \draw[arr] (w) -- (b);
+\node[file,right=6mm of ns,text width=2.1cm] (bundle) {PCAP, map, order, SHA-256};
+\node[file,below=3mm of bundle,text width=2.1cm,fill=black!10] (truth) {truth.json (evaluator only)};
+\draw[arr] (ns.east |- bundle) -- (bundle);
+\draw[darr] (ns.east |- truth) -- (truth);
+\end{tikzpicture}
+\caption{Testbed. The session container streams out a checked bundle. Final register values are read \emph{after} capture stops and go only into the evaluator's answer key.}
+\label{fig:testbed}
+\end{figure}
+
+Each recording starts a fresh Compose project and resets the registers outside the capture. It records the session, verifies that the kernel dropped no packets, and hashes the capture. The final register state is read \emph{after} \code{tcpdump} stops and goes only into \code{truth.json}. As a result, a change that the harness knows about but the capture does not show (such as WO-17's AHU-B) can only receive an \emph{unresolved} evidence label. Results stream out of the container as a tar archive, so the capture container never has write access to the host.
+
+\subsection{Held-out corpus}
+
+We specified the evidence rules, scenarios and expected labels before recording or scoring the evaluation captures. We recorded each of five job types three times with fresh connections, giving 15 jobs with targets of 31, 32 and 33 seconds for repetitions 1 to 3 (Table~\ref{tab:jobs}). In every job AHU-A receives a normal, fully corroborated change, and AHU-B carries the variation. In \emph{scope} jobs, B also completes normally and the variation is on unlisted AHU-C. Development captures, including WO-17, were excluded.
+
+\begin{table}[t]
+\centering
+\caption{Held-out job types (three repetitions each)}
+\label{tab:jobs}
+\begin{tabularx}{\columnwidth}{@{}l Y@{}}
+\toprule
+Job & Variation (repetitions 1, 2, 3) and the error it targets \\
+\midrule
+complete & B changes normally (all three). Catches using the wrong word of a block read. \\
+partial & B: write omitted; write rejected with exception~2; acknowledged with no readback. Catches treating missing evidence as success. \\
+value & B: already at target; wrong value written and read back; no prior read. Catches treating ``at target'' as ``changed as ordered.'' \\
+scope & Unlisted C: corroborated change; no readback; same value. Catches reporting only listed assets. \\
+ambiguous & B: two successive writes; readback of the neighbouring offset; read only before the write. Catches attributing stale or unrelated reads. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The answer key states the expected scope and verdict for each asset, and whether each write is corroborated. Corroboration refers to the \emph{requested} value, even when that value differs from the order. The scorer verifies each capture hash and runs the full closeout. Only then does it open the answer key. The truth file also records harness operations and final state, but expected \emph{evidence} verdicts were specified per scenario, not inferred from final controller state.
+
+\subsection{Baseline and metrics}
+
+The baseline uses the same decoded transactions, map, listed assets and window, so the comparison isolates the effect of requiring readback rather than comparing packet decoders. It treats any acknowledged write of the ordered target (or any acknowledged write, for unlisted assets) as a change. It is given credit for recognizing absent writes, exceptions and wrong requested values. We report:
+\begin{itemize}
+  \item \textbf{Asset accuracy}: assets whose scope \emph{and} verdict both match the key, divided by all scored assets. All listed assets are scored, together with unlisted assets that received writes. Idle unlisted assets are not counted as easy negatives.
+  \item \textbf{False change claims}: writes labelled \emph{not corroborated} for which a method claims a change. A same-value write that is acknowledged counts as a false claim for the baseline.
+  \item \textbf{Coverage}: assets with a usable before/after pair for the same write.
+  \item \textbf{Scope reconciliation}: unlisted written assets surfaced, and listed assets without writes retained.
+\end{itemize}
+
+\subsection{Transfer and external checks}
+
+\textbf{Second profile.} SPD-01 is a simulated sterile-processing support point on port 15023, offset~8, with a different setting name. It was scored separately to test whether the address and profile are configurable. It does not test vendor interoperability.
+
+\textbf{Public nominal trace.} We ran the decoder and correlator on the \code{clean} capture \code{eth2dump-clean-0,5h_1.pcap} from the ICS\_PCAPS release~\cite{icspcaps,frazao2018}. Because the trace has no work order, we used an observed server endpoint as an anonymous map. This produces a coverage result, not an accuracy score.
+
+% =====================================================================
+\section{Results}\label{sec:results}
+
+\subsection{Held-out accuracy}
+
+Table~\ref{tab:main} summarizes the 15 held-out jobs. There were 33 scored assets: 30 listed and 3 unlisted. There were also 33 write requests. These totals coincide only by chance: one listed asset (\code{partial-1}) had no write and another (\code{ambiguous-1}) had two.
+
+\begin{table}[t]
+\centering
+\caption{Held-out results (15 jobs)}
+\label{tab:main}
+\begin{tabularx}{\columnwidth}{@{}Y r r@{}}
+\toprule
+Metric & Verifier & Baseline \\
+\midrule
+Correct asset outcome & \textbf{33/33} & 25/33 \\
+False change claims (uncorroborated writes) & \textbf{0/10} & 9/10 \\
+Unlisted written assets surfaced & 3/3 & 3/3 \\
+Listed asset without a write retained & 1/1 & 1/1 \\
+Assets with usable before/after pair & \multicolumn{2}{c}{25/33 (same traffic)} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The verifier classified every asset correctly. The baseline was wrong on eight. Table~\ref{tab:group} breaks the results down by job type. The baseline handled complete jobs and the partial cases where the write was absent or rejected. It failed whenever an acknowledgment existed without supporting readback. The failures were: \code{partial-3} (no readback); \code{value-1} (same value) and \code{value-3} (no prior); \code{scope-2} and \code{scope-3} (unlisted C with no readback, or the same value); and all three ambiguous jobs.
+
+\begin{table}[t]
+\centering
+\caption{Correct asset outcomes and coverage by job type}
+\label{tab:group}
+\begin{tabular}{@{}l r r r r@{}}
+\toprule
+Job type & Assets & Verifier & Baseline & Before/after \\
+\midrule
+complete & 6 & 6 & 6 & 6 \\
+partial & 6 & 6 & 5 & 3 \\
+value & 6 & 6 & 4 & 5 \\
+scope & 9 & 9 & 7 & 8 \\
+ambiguous & 6 & 6 & 3 & 3 \\
+\midrule
+total & 33 & 33 & 25 & 25 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{False change claims}
+
+Ten of the 33 writes had no evidence of a change. They comprise one exception, three acknowledgments without readback (\code{partial-3}, \code{scope-2}, \code{ambiguous-3}), two same-value writes, one write with no prior read, two superseded writes and one neighbouring-offset readback. The verifier claimed a change for none of them. The baseline claimed a change for every acknowledged write in this group, which is all of them except the exception: nine false claims. Eight incorrect baseline asset verdicts produced nine false write claims because a single asset in \code{ambiguous-1} had two such writes.
+
+\subsection{Coverage}
+
+25 of 33 assets had a usable before/after pair. The other eight comprise one asset with no write, one exception, three acknowledged writes without readback, one write with no prior read, one neighbouring-offset read and one superseded pair. Those are the cases in which the verifier withholds a positive finding by design. Coverage is a property of the captured traffic and is the same for both methods. The difference is that the baseline fills these gaps with assumptions.
+
+\subsection{Evidence examples}
+
+\textbf{Acknowledgment without readback.} In \code{partial-3} (target 33), both listed controllers acknowledged the write. AHU-A's chain is complete: before value 60 in frame 9, write and echo in frames 11 and 13, and later read of 33 in frame 16 (Fig.~\ref{fig:chain}). AHU-B shows a read of 60 (frame 31) and a write and echo of 33 (frames 33 and 35), and then nothing. The verifier reports A as \emph{change corroborated} and B as \emph{acknowledged; no attributable readback}. The baseline closes both.
+
+\textbf{Exception.} In \code{partial-2}, AHU-B's write request (frame 33) received exception~2 (frame 35). Both methods correctly decline to count a change.
+
+\textbf{Superseded write.} In \code{ambiguous-1}, AHU-B received two writes (frames 33 and 37) before a read in frames 39 and 40. That read supports the \emph{later} requested value, so assigning it to the first write would be wrong. The verifier keeps both attempts in \code{writes.csv} and flags the asset for review. The baseline sees an acknowledged write of the target value and reports a completed change.
+
+\subsection{Transfer profile}\label{sec:transfer}
+
+On SPD-01 the unchanged verifier read 60 (frame 9), saw an acknowledged write of 45 (frame 13), and saw a readback of 45 (frame 16). It classified the single asset correctly (1/1), and so did the baseline. Only configuration (map and order) changed between profiles.
+
+\subsection{External nominal trace}\label{sec:external}
+
+At the anonymized point \code{172.27.224.250:502}, unit~1, offset~6, TShark decoded 5{,}751 function~03 requests and 5{,}751 responses. It also decoded 621 function~06 \emph{responses} but no corresponding write requests. Without write requests, no attributable write timeline exists, and a readback rate over zero candidate writes is undefined. We therefore report a coverage result, not an accuracy score or evidence that writes did not occur.
+
+The external check revealed that overlapping requests could prevent pairing even after all ambiguous responses had arrived. We addressed this by counting outstanding replies for each ambiguous key and resuming pairing when the count reaches zero. A function~06 echo without its request also interrupts attribution at the affected point. The decoder reported eight overlapping requests, discarded nine ambiguous responses and retained the 621 unpaired responses as diagnostics. Replaying the held-out jobs after this correction reproduced the reported scores. This replay checks for regressions; it is not an independent evaluation.
+
+\subsection{Reproducibility}
+
+The archived corpus includes checksummed PCAPs, maps, orders and separate answer keys. Offline replay without Docker produced a score file byte-identical to the reference results. Decoder tests exercise transaction-ID reuse, unpaired echoes, window boundaries and in-flight reads. Dashboard tests check that previews publish no findings, corrupt inputs and decoder failures publish no run, and packet inspection rejects uncited frames. These tests check the path from a recorded session to a reviewable report separately from the accuracy measurements.
+
+% =====================================================================
+\section{Discussion}\label{sec:discussion}
+
+\subsection{What the evidence supports}
+
+The verifier answers a narrow question: \emph{did a controller, at the times observed, report a value consistent with the requested change?} A corroborated change does not establish that an actuator moved, that the value persisted after the window, that the person who wrote it was authorized, or that the work order itself was correct. An unlisted change calls for reconciling records, because a stale order, an inventory error or a separate approved task could explain it. These are not hedges. They follow directly from what a passive capture of an unauthenticated protocol can show~\cite{nist80082}.
+
+The practical value lies in \emph{where} the method disagrees with acknowledgment-only closeout. Every baseline error in Table~\ref{tab:group} is a ticket that would have been closed on a receipt. Every verifier ``unresolved'' points to a specific asset and frame range for follow-up, such as a fresh poll of AHU-B. A finding of this kind gives the next shift a concrete action and records what was and was not observed.
+
+\subsection{Threats to validity}
+
+\textbf{Small, designed corpus.} 33 assets across 15 jobs is a small sample, and every job includes a normal change on A. The repetitions are variations designed to exercise specific rules, not independent samples of real maintenance practice. The perfect score shows that the rules behave as specified on these cases. It is not a hospital-wide accuracy estimate.
+
+\textbf{Evaluator independence.} The same author wrote the tool, the scenarios, the labels and the baseline. Specifying the labels before data collection and running the analyzer before opening the key reduce this risk, but do not remove it. Independently authored scenarios would strengthen the result.
+
+\textbf{Simulated environment.} The controllers are PyModbus servers on loopback with one meaningful register each. Real building-automation devices may use different register layouts, gateways, BACnet or proprietary protocols, or encrypted transport. The second profile tests configurability, not vendor diversity. The public trace provides decoder coverage only.
+
+\textbf{Accurate inputs assumed.} An incorrect asset map or incomplete order will mislead reconciliation. The verifier validates the syntax and consistency of these inputs, not their truth.
+
+\textbf{Toolchain coupling.} Correctness depends on TShark's \code{@mbtcp} field and decode-as behavior. These were verified on a single TShark version, and the tool does not enforce a minimum version.
+
+\subsection{Limitations and future work}
+
+The current policy handles one order, one register per asset, IPv4, and function codes 03 and 06. Multi-register writes are fences, not evidence. Extending to function~16 requires per-register attribution and a policy for partially corroborated block writes. The half-open window filters individual messages, so a transaction that straddles a boundary becomes unresolved. Filtering by request time and keeping the paired response would recover some of these. Readback may come from any client. Some sites may prefer to require a reader distinct from the writer, which would change the evidence contract and should be an explicit policy option. Attribution is concentrated in one state machine; splitting pairing from attribution would make each stage easier to test. Additional unit tests for exception, invalid-echo, fence and malformed-header branches would reduce reliance on the recorded corpus. Finally, a study with facilities staff could test whether the report actually changes closeout decisions.
+
+\subsection{Ethics and safety}
+
+All scored sessions were recorded on isolated simulators with no published ports. No hospital controller, patient system or production network was touched, and no hospital traffic was collected. The public trace is linked rather than redistributed. Findings are worded to avoid implying misconduct from scope mismatches.
+
+% =====================================================================
+\section{Conclusion}\label{sec:conclusion}
+
+A Modbus write echo is a receipt, not an observation. We built an offline verifier that reconciles a maintenance work order with passive Modbus/TCP evidence. It keeps intent, acknowledgment and observation separate, reports scope independently of evidence, and cites frames for every finding. On 15 held-out simulated maintenance jobs it classified all 33 asset outcomes correctly and made no false change claims. An acknowledgment-only baseline scored 25 of 33 and made 9 false claims in 10 opportunities. The method is conservative by design: when the capture does not show a change, the report says so, identifies the asset, and leaves the ticket open for a targeted follow-up rather than closing it on a receipt.
+
+\section*{Artifact Availability}
+The verifier source, testbed, archived evaluation corpus with answer keys, scorer, and reproduction instructions are in the project repository (\code{src/verifier/}, \code{testbed/}, \code{evaluation/}, \code{docs/RESULTS.md}). From a developer checkout, the commands below replay the evaluation:
+\begin{lstlisting}[language=bash]
+d=$(mktemp -d)
+tar -xzf evaluation/held-out.tar.gz -C $d
+python evaluation/score.py $d $d/report
+cmp $d/report/scores.json \
+    evaluation/first-pass.json
+\end{lstlisting}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

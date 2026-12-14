@@ -16,5 +16,31 @@ input="$run/partial-3"
 (cd "$input" && sha256sum -c SHA256SUMS)
 "$python" -m verifier --pcap "$input/traffic.pcap" --assets "$input/assets.csv" \
     --order "$input/order.csv" --out "$run/closeout"
-cat "$run/closeout/assets.csv"
+"$python" - "$run/closeout" <<'PY'
+import csv
+from pathlib import Path
+import sys
+
+report = Path(sys.argv[1])
+with (report / "assets.csv").open(newline="") as stream:
+    assets = list(csv.DictReader(stream))
+with (report / "writes.csv").open(newline="") as stream:
+    writes = list(csv.DictReader(stream))
+
+print(f"Order: {assets[0]['order_id']} | {len(assets)} assets | {len(writes)} write attempts")
+for item in assets:
+    print(f"\n{item['asset']} ({item['scope']}) | {item['setting']} | "
+          f"order: {item['expected_before']} -> {item['target']} s")
+    for w in writes:
+        if w["asset"] != item["asset"]:
+            continue
+        before = f"{w['before']} s (frame {w['before_frame']})" if w["before_frame"] else "not observed"
+        response = w["response"]
+        if w["response_frame"]:
+            response += f" (frame {w['response_frame']})"
+        print(f"  Before: {before} | Write: {w['requested']} s (frame {w['write_frame']})")
+        after = f"{w['after']} s (frame {w['after_frame']})" if w["after_frame"] else "none"
+        print(f"  Reply: {response} | Readback: {after}")
+    print(f"  Finding: {item['finding']}")
+PY
 printf '\nCapture: %s\nWrite evidence: %s\n' "$input/traffic.pcap" "$run/closeout/writes.csv"

@@ -55,6 +55,7 @@ To keep the controllers running for local development, use `docker compose build
 
 ## Start here
 
+- [Written report (PDF)](docs/report/main.pdf): IEEE conference-format paper · [LaTeX source](docs/report/main.tex). Rebuild with `make report` (needs `latexmk`; `IEEEtran.cls` is bundled).
 - [Execution plan](docs/ACTION_PLAN.md): testbed, protocol scope, evidence rules, evaluation and schedule.
 - [Example asset map](examples/assets.csv) and [work order](examples/order.csv): a three-controller fleet with two intended changes. Timestamps are illustrative.
 
